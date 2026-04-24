@@ -11,18 +11,20 @@ import org.koin.compose.koinInject
 @Composable
 fun App(
     onSelectFiles: () -> Unit,
-    onOpenReceivedFile: (uri: String?, mimeType: String, fileName: String) -> Unit = { _, _, _ -> }
+    onOpenReceivedFile: (uri: String?, mimeType: String, fileName: String) -> Unit = { _, _, _ -> },
+    onShareReceivedFile: ((uri: String?, mimeType: String, fileName: String) -> Unit)? = null
 ) {
     FileTransferTheme {
         val viewModel: MainViewModel = koinInject()
         val state by viewModel.state.collectAsState()
-        
+
         MainScreen(
             state = state,
             effect = viewModel.effect,
             onIntent = viewModel::processIntent,
             onSelectFiles = onSelectFiles,
-            onOpenReceivedFile = onOpenReceivedFile
+            onOpenReceivedFile = onOpenReceivedFile,
+            onShareReceivedFile = onShareReceivedFile
         )
     }
 }

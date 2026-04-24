@@ -7,7 +7,7 @@ expect object HttpClientFactory {
     fun create(): HttpClient
 }
 
-internal fun appJson(): Json {
+fun appJson(): Json {
     return Json {
         ignoreUnknownKeys = true
         isLenient = true

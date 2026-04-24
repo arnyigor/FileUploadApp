@@ -39,9 +39,9 @@ fun ConnectionSection(
                 text = "Подключение",
                 style = MaterialTheme.typography.titleMedium
             )
-            
+
             Spacer(modifier = Modifier.height(12.dp))
-            
+
             OutlinedTextField(
                 value = addressInput,
                 onValueChange = onAddressChange,
@@ -54,7 +54,7 @@ fun ConnectionSection(
                     Icon(Icons.Default.Lan, contentDescription = null)
                 }
             )
-            
+
             if (savedAddress != null) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
@@ -63,9 +63,9 @@ fun ConnectionSection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            
+
             Spacer(modifier = Modifier.height(12.dp))
-            
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -82,7 +82,7 @@ fun ConnectionSection(
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Сохранить")
                 }
-                
+
                 when (connectionStatus) {
                     ConnectionStatus.CONNECTED -> {
                         Button(
@@ -123,7 +123,7 @@ fun ConnectionSection(
                     }
                 }
             }
-            
+
             if (connectionStatus == ConnectionStatus.CONNECTED) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
@@ -172,9 +172,9 @@ fun ServerSection(
                 text = "Сервер",
                 style = MaterialTheme.typography.titleMedium
             )
-            
+
             Spacer(modifier = Modifier.height(12.dp))
-            
+
             OutlinedTextField(
                 value = port.toString(),
                 onValueChange = { value ->
@@ -189,7 +189,7 @@ fun ServerSection(
                     Icon(Icons.Default.Router, contentDescription = null)
                 }
             )
-            
+
             Spacer(modifier = Modifier.height(8.dp))
             AssistChip(
                 onClick = {},
@@ -210,9 +210,9 @@ fun ServerSection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            
+
             Spacer(modifier = Modifier.height(12.dp))
-            
+
             if (isRunning) {
                 Button(
                     onClick = onStopServer,
@@ -225,9 +225,9 @@ fun ServerSection(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Остановить сервер")
                 }
-                
+
                 Spacer(modifier = Modifier.height(8.dp))
-                
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -340,7 +340,7 @@ private fun ClientRow(
                         maxLines = 1
                     )
                     Text(
-                        text = "Активность: ${client.lastSeenFormatted}",
+                        text = "Подключен: ${client.connectedAtFormatted}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1
@@ -355,7 +355,6 @@ private fun ClientRow(
                     Text(
                         when {
                             !client.isConnected -> "Отключен"
-                            client.isActive -> "Активен"
                             else -> "Подключен"
                         }
                     )

@@ -20,6 +20,7 @@ interface ServerRepository {
     val isRunning: Flow<Boolean>
     val connectedClients: Flow<List<ConnectedClient>>
     val incomingFiles: Flow<FileToTransfer>
+    val incomingProgress: Flow<TransferProgress>
     val errors: Flow<String>
     
     suspend fun start(port: Int): Result<Unit>
@@ -27,3 +28,11 @@ interface ServerRepository {
     suspend fun acceptFile(file: FileToTransfer): Result<FileInfo>
     suspend fun rejectFile(fileId: String)
 }
+
+data class TransferProgress(
+    val transferId: String,
+    val fileName: String,
+    val progress: Float,
+    val bytesTransferred: Long,
+    val totalBytes: Long
+)

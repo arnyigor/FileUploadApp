@@ -4,10 +4,12 @@ sealed class Result<out T> {
     data class Success<T>(val data: T) : Result<T>()
     data class Error(val message: String, val cause: Throwable? = null) : Result<Nothing>()
     data object Loading : Result<Nothing>()
+    data class Progress<T>(val data: T, val progress: Float, val bytesTransferred: Long) : Result<T>()
     
     val isSuccess: Boolean get() = this is Success
     val isError: Boolean get() = this is Error
     val isLoading: Boolean get() = this is Loading
+    val isProgress: Boolean get() = this is Progress
     
     fun getOrNull(): T? = (this as? Success)?.data
     fun errorMessageOrNull(): String? = (this as? Error)?.message
@@ -16,6 +18,7 @@ sealed class Result<out T> {
         is Success -> Success(transform(data))
         is Error -> this
         is Loading -> Loading
+        is Progress -> Progress(transform(data), progress, bytesTransferred)
     }
     
     inline fun onSuccess(action: (T) -> Unit): Result<T> {

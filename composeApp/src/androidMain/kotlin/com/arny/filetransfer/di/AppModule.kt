@@ -1,6 +1,7 @@
 package com.arny.filetransfer.di
 
 import android.content.Context
+import com.arny.filetransfer.data.network.client.AndroidTransferRepository
 import com.arny.filetransfer.data.network.client.TransferClient
 import com.arny.filetransfer.data.network.server.TransferServer
 import com.arny.filetransfer.data.repository.AndroidSettingsRepository
@@ -20,6 +21,9 @@ import com.arny.filetransfer.platform.HistoryFileDeleter
 import com.arny.filetransfer.platform.HistoryFileChecker
 import com.arny.filetransfer.platform.NetworkInfoProvider
 import com.arny.filetransfer.presentation.viewmodel.MainViewModel
+import com.arny.filetransfer.transfer.ChunkedTransferManager
+import com.arny.filetransfer.transfer.TransferStateRepository
+import com.arny.filetransfer.transfer.TransferStateRepositoryImpl
 import kotlinx.serialization.json.Json
 import org.koin.android.ext.koin.androidContext
 import org.koin.androidx.viewmodel.dsl.viewModel
@@ -52,8 +56,13 @@ val appModule = module {
             json = get()
         )
     }
-    single<TransferRepository> { TransferClient(get()) }
+    single { TransferClient(get()) }
+    single<TransferRepository> { AndroidTransferRepository(get<TransferClient>(), get()) }
     single<ServerRepository> { TransferServer { get<AndroidFileManager>().getDownloadsPath() } }
+    
+    // Chunked Transfer (Android-specific for Foreground Service)
+    single<TransferStateRepository> { TransferStateRepositoryImpl(androidContext()) }
+    single { ChunkedTransferManager(androidContext(), get(), get()) }
     
     // Use Cases
     factory { CheckConnectionUseCase(get()) }

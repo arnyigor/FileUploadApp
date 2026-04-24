@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -23,6 +24,7 @@ fun TransferItem(
     transfer: Transfer,
     onCancel: () -> Unit,
     onOpen: ((Transfer) -> Unit)? = null,
+    onShare: ((Transfer) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val statusColor by animateColorAsState(
@@ -36,7 +38,7 @@ fun TransferItem(
         },
         label = "statusColor"
     )
-    
+
     Card(
         modifier = modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
@@ -65,13 +67,13 @@ fun TransferItem(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                
+
                 TransferStatusChip(
                     status = transfer.status,
                     color = statusColor
                 )
             }
-            
+
             if (transfer.status.isActive) {
                 Spacer(modifier = Modifier.height(8.dp))
                 LinearProgressIndicator(
@@ -83,7 +85,7 @@ fun TransferItem(
                     color = statusColor,
                     trackColor = MaterialTheme.colorScheme.surfaceVariant
                 )
-                
+
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -103,7 +105,7 @@ fun TransferItem(
                     }
                 }
             }
-            
+
             if (transfer.status.isFinished && transfer.status == TransferStatus.FAILED) {
                 transfer.error?.let { error ->
                     Spacer(modifier = Modifier.height(4.dp))
@@ -114,7 +116,7 @@ fun TransferItem(
                     )
                 }
             }
-            
+
             if (transfer.isActive) {
                 Spacer(modifier = Modifier.height(8.dp))
                 TextButton(
@@ -127,17 +129,30 @@ fun TransferItem(
 
             if (transfer.isCompleted && transfer.direction.isIncoming && transfer.localUri != null && onOpen != null) {
                 Spacer(modifier = Modifier.height(8.dp))
-                TextButton(
-                    onClick = { onOpen(transfer) },
-                    modifier = Modifier.align(Alignment.End)
+                Row(
+                    modifier = Modifier.align(Alignment.End),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.OpenInNew,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Открыть")
+                    if (onShare != null) {
+                        TextButton(onClick = { onShare(transfer) }) {
+                            Icon(
+                                imageVector = Icons.Default.Share,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Поделиться")
+                        }
+                    }
+                    TextButton(onClick = { onOpen(transfer) }) {
+                        Icon(
+                            imageVector = Icons.Default.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Открыть")
+                    }
                 }
             }
         }
@@ -160,7 +175,7 @@ fun TransferStatusChip(
                 TransferStatus.IDLE -> "Ожидание"
                 TransferStatus.CONNECTING -> "Подключение"
                 TransferStatus.SENDING -> "Отправка"
-                TransferStatus.RECEIVING -> "Приём"
+                TransferStatus.RECEIVING -> "Прием"
                 TransferStatus.COMPLETED -> "Завершено"
                 TransferStatus.FAILED -> "Ошибка"
                 TransferStatus.CANCELLED -> "Отменено"

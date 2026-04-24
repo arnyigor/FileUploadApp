@@ -24,10 +24,11 @@ fun MainScreen(
     onIntent: (MainIntent) -> Unit,
     onSelectFiles: () -> Unit,
     onOpenReceivedFile: (uri: String?, mimeType: String, fileName: String) -> Unit,
+    onShareReceivedFile: ((uri: String?, mimeType: String, fileName: String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
-    
+
     LaunchedEffect(effect) {
         effect.collect { effect ->
             when (effect) {
@@ -47,14 +48,14 @@ fun MainScreen(
             }
         }
     }
-    
+
     LaunchedEffect(state.error) {
         state.error?.let { error ->
             snackbarHostState.showSnackbar(error)
             onIntent(MainIntent.DismissError)
         }
     }
-    
+
     Scaffold(
         modifier = modifier,
         topBar = {
@@ -82,7 +83,7 @@ fun MainScreen(
                     onRoleChange = { onIntent(MainIntent.SetRole(it)) }
                 )
             }
-            
+
             // Connection/Server Section based on role
             item {
                 when (state.role) {
@@ -112,7 +113,7 @@ fun MainScreen(
                     }
                 }
             }
-            
+
             // File Selection (for CLIENT mode)
             if (state.role == UserRole.CLIENT) {
                 item {
@@ -127,7 +128,7 @@ fun MainScreen(
                     )
                 }
             }
-            
+
             // Active Transfers
             if (state.activeTransfers.isNotEmpty()) {
                 item {
@@ -148,18 +149,23 @@ fun MainScreen(
                         }
                     }
                 }
-                
+
                 items(state.activeTransfers, key = { it.id }) { transfer ->
                     TransferItem(
                         transfer = transfer,
                         onCancel = { onIntent(MainIntent.CancelTransfer(transfer.id)) },
                         onOpen = { opened ->
                             onOpenReceivedFile(opened.localUri, opened.fileInfo.mimeType, opened.fileInfo.name)
+                        },
+                        onShare = onShareReceivedFile?.let { share ->
+                            { shared ->
+                                share(shared.localUri, shared.fileInfo.mimeType, shared.fileInfo.name)
+                            }
                         }
                     )
                 }
             }
-            
+
             // History
             item {
                 HistorySection(
@@ -170,12 +176,17 @@ fun MainScreen(
                     onOpenItem = { item ->
                         onOpenReceivedFile(item.localUri, item.mimeType, item.fileName)
                     },
+                    onShareItem = onShareReceivedFile?.let { share ->
+                        { item ->
+                            share(item.localUri, item.mimeType, item.fileName)
+                        }
+                    },
                     onDeleteItem = { item, deleteFile ->
                         onIntent(MainIntent.DeleteHistoryItem(item, deleteFile))
                     }
                 )
             }
-            
+
             // Bottom spacing
             item {
                 Spacer(modifier = Modifier.height(16.dp))

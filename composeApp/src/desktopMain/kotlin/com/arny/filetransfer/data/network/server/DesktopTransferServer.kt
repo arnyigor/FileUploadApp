@@ -2,9 +2,14 @@ package com.arny.filetransfer.data.network.server
 
 import com.arny.filetransfer.core.constants.NetworkConstants
 import com.arny.filetransfer.core.model.ClientConnectionStatus
+import com.arny.filetransfer.core.model.ChunkResponse
 import com.arny.filetransfer.core.model.ConnectedClient
 import com.arny.filetransfer.core.model.FileInfo
 import com.arny.filetransfer.core.model.Result
+import com.arny.filetransfer.core.model.TransferFinalizeRequest
+import com.arny.filetransfer.core.model.TransferFinalizeResponse
+import com.arny.filetransfer.core.model.TransferInitRequest
+import com.arny.filetransfer.core.model.TransferInitResponse
 import com.arny.filetransfer.data.network.protocol.PingResponse
 import com.arny.filetransfer.data.network.protocol.TransferMetadata
 import com.arny.filetransfer.data.network.protocol.TransferResponse
@@ -43,6 +48,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.io.File
+import java.io.FileOutputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -64,15 +70,30 @@ actual class TransferServer actual constructor(
     private val _incomingFiles = MutableSharedFlow<FileToTransfer>(replay = 0)
     actual override val incomingFiles: SharedFlow<FileToTransfer> = _incomingFiles.asSharedFlow()
 
+    private val _incomingProgress = MutableSharedFlow<com.arny.filetransfer.domain.repository.TransferProgress>(replay = 0)
+    actual override val incomingProgress: SharedFlow<com.arny.filetransfer.domain.repository.TransferProgress> = _incomingProgress.asSharedFlow()
+
     private val _errors = MutableSharedFlow<String>(replay = 0)
     actual override val errors: SharedFlow<String> = _errors.asSharedFlow()
 
     private val activeTransfers = ConcurrentHashMap<String, ActiveTransfer>()
+    private val chunkedTransfers = ConcurrentHashMap<String, ChunkedTransferContext>()
 
     data class ActiveTransfer(
         val id: String,
         val metadata: TransferMetadata,
         var bytesReceived: Long = 0
+    )
+
+    data class ChunkedTransferContext(
+        val transferId: String,
+        val fileName: String,
+        val totalSize: Long,
+        val totalChunks: Int,
+        val mimeType: String,
+        val outputFile: File,
+        val receivedChunks: Int = 0,
+        val receivedBytes: Long = 0
     )
 
     actual override suspend fun start(port: Int): Result<Unit> {
@@ -98,15 +119,14 @@ actual class TransferServer actual constructor(
 
                 routing {
                     get(NetworkConstants.PING_ENDPOINT) {
-                        call.withTrackedClient {
-                            call.respond(
-                                PingResponse(
-                                    success = true,
-                                    version = NetworkConstants.PROTOCOL_VERSION,
-                                    ready = true
-                                )
+                        touchClient(call.request.origin.remoteHost, call.request.origin.remotePort.takeIf { it > 0 })
+                        call.respond(
+                            PingResponse(
+                                success = true,
+                                version = NetworkConstants.PROTOCOL_VERSION,
+                                ready = true
                             )
-                        }
+                        )
                     }
 
                     post(NetworkConstants.DISCONNECT_ENDPOINT) {
@@ -118,6 +138,61 @@ actual class TransferServer actual constructor(
                                     message = "Disconnected"
                                 )
                             )
+                        }
+                    }
+
+                    post(NetworkConstants.UPLOAD_INIT_ENDPOINT) {
+                        call.withTrackedClient {
+                            val request = call.receive<TransferInitRequest>()
+                            call.respond(initializeChunkedTransfer(request))
+                        }
+                    }
+
+                    post("${NetworkConstants.UPLOAD_CHUNK_ENDPOINT}/{transferId}") {
+                        call.withTrackedClient {
+                            val transferId = call.parameters["transferId"]
+                            val chunkIndex = call.request.header("X-Chunk-Index")?.toIntOrNull() ?: 0
+                            val totalChunks = call.request.header("X-Total-Chunks")?.toIntOrNull() ?: 0
+                            val bytes = call.receive<ByteArray>()
+
+                            if (transferId == null) {
+                                call.respond(
+                                    ChunkResponse(
+                                        success = false,
+                                        chunkIndex = chunkIndex,
+                                        bytesReceived = 0,
+                                        error = "Transfer id is missing"
+                                    )
+                                )
+                            } else {
+                                call.respond(handleChunk(transferId, bytes, chunkIndex, totalChunks))
+                            }
+                        }
+                    }
+
+                    post("${NetworkConstants.UPLOAD_FINALIZE_ENDPOINT}/{transferId}") {
+                        call.withTrackedClient {
+                            val request = call.receive<TransferFinalizeRequest>()
+                            call.respond(finalizeChunkedTransfer(request))
+                        }
+                    }
+
+                    post("${NetworkConstants.UPLOAD_CANCEL_ENDPOINT}/{transferId}") {
+                        call.withTrackedClient {
+                            val transferId = call.parameters["transferId"]
+                            if (transferId == null) {
+                                call.respond(HttpStatusCode.BadRequest)
+                            } else {
+                                val cancelled = cancelChunkedTransfer(transferId)
+                                call.respond(
+                                    TransferResponse(
+                                        success = cancelled,
+                                        transferId = transferId,
+                                        message = if (cancelled) "Transfer cancelled" else null,
+                                        error = if (cancelled) null else "Transfer not found"
+                                    )
+                                )
+                            }
                         }
                     }
 
@@ -226,6 +301,8 @@ actual class TransferServer actual constructor(
             clientMonitorJob = null
             _connectedClients.value = emptyList()
             activeTransfers.clear()
+            chunkedTransfers.values.forEach { it.outputFile.delete() }
+            chunkedTransfers.clear()
         } catch (e: Exception) {
             _errors.emit("Error stopping server: ${e.message}")
         }
@@ -243,6 +320,7 @@ actual class TransferServer actual constructor(
 
     actual override suspend fun rejectFile(fileId: String) {
         activeTransfers.remove(fileId)
+        cancelChunkedTransfer(fileId)
     }
 
     private suspend fun ApplicationCall.withTrackedClient(block: suspend () -> Unit) {
@@ -270,6 +348,28 @@ actual class TransferServer actual constructor(
                 host = host,
                 port = port,
                 activeRequests = 1,
+                lastSeenMillis = now,
+                status = ClientConnectionStatus.CONNECTED
+            )
+
+            (current.filterNot { it.id == host } + updated)
+                .sortedByDescending { it.lastSeenMillis }
+        }
+    }
+
+    private fun touchClient(host: String, port: Int?) {
+        val now = System.currentTimeMillis()
+        _connectedClients.update { current ->
+            val existing = current.firstOrNull { it.id == host }
+            val updated = existing?.copy(
+                port = port,
+                lastSeenMillis = now,
+                status = ClientConnectionStatus.CONNECTED
+            ) ?: ConnectedClient(
+                id = host,
+                host = host,
+                port = port,
+                activeRequests = 0,
                 lastSeenMillis = now,
                 status = ClientConnectionStatus.CONNECTED
             )
@@ -330,6 +430,141 @@ actual class TransferServer actual constructor(
                 }.sortedByDescending { it.lastSeenMillis }
             }
         }
+    }
+
+    private fun initializeChunkedTransfer(request: TransferInitRequest): TransferInitResponse {
+        val existingContext = chunkedTransfers[request.transferId]
+        val resumeFromChunk = existingContext?.receivedChunks?.takeIf {
+            existingContext.fileName == request.fileName &&
+                existingContext.totalSize == request.fileSize
+        }
+
+        if (existingContext != null && resumeFromChunk != null) {
+            return TransferInitResponse(
+                success = true,
+                transferId = request.transferId,
+                resumeFromChunk = resumeFromChunk,
+                message = "Resuming from chunk $resumeFromChunk"
+            )
+        }
+
+        val outputFile = uniqueFile(File(getDownloadsPath()), request.fileName)
+        outputFile.parentFile?.mkdirs()
+
+        chunkedTransfers[request.transferId] = ChunkedTransferContext(
+            transferId = request.transferId,
+            fileName = request.fileName,
+            totalSize = request.fileSize,
+            totalChunks = ((request.fileSize + request.chunkSize - 1) / request.chunkSize).toInt(),
+            mimeType = request.mimeType,
+            outputFile = outputFile
+        )
+
+        return TransferInitResponse(
+            success = true,
+            transferId = request.transferId,
+            resumeFromChunk = null,
+            message = "Transfer initialized"
+        )
+    }
+
+    private fun handleChunk(
+        transferId: String,
+        chunkData: ByteArray,
+        chunkIndex: Int,
+        totalChunks: Int
+    ): ChunkResponse {
+        val context = chunkedTransfers[transferId]
+            ?: return ChunkResponse(
+                success = false,
+                chunkIndex = chunkIndex,
+                bytesReceived = 0,
+                error = "Transfer not found"
+            )
+
+        return try {
+            FileOutputStream(context.outputFile, true).use { output ->
+                output.write(chunkData)
+            }
+
+            val updatedContext = context.copy(
+                receivedChunks = context.receivedChunks + 1,
+                receivedBytes = context.receivedBytes + chunkData.size
+            )
+            chunkedTransfers[transferId] = updatedContext
+
+            // Emit progress
+            val progress = updatedContext.receivedBytes.toFloat() / context.totalSize.toFloat()
+            scope.launch {
+                _incomingProgress.emit(
+                    com.arny.filetransfer.domain.repository.TransferProgress(
+                        transferId = transferId,
+                        fileName = context.fileName,
+                        progress = progress,
+                        bytesTransferred = updatedContext.receivedBytes,
+                        totalBytes = context.totalSize
+                    )
+                )
+            }
+
+            ChunkResponse(
+                success = true,
+                chunkIndex = chunkIndex,
+                bytesReceived = chunkData.size.toLong(),
+                message = "Chunk $chunkIndex received (${updatedContext.receivedChunks}/$totalChunks)"
+            )
+        } catch (e: Exception) {
+            ChunkResponse(
+                success = false,
+                chunkIndex = chunkIndex,
+                bytesReceived = 0,
+                error = e.message ?: "Failed to write chunk"
+            )
+        }
+    }
+
+    private suspend fun finalizeChunkedTransfer(request: TransferFinalizeRequest): TransferFinalizeResponse {
+        val context = chunkedTransfers.remove(request.transferId)
+            ?: return TransferFinalizeResponse(
+                success = false,
+                transferId = request.transferId,
+                finalSize = 0,
+                error = "Transfer not found"
+            )
+
+        val finalSize = context.outputFile.length()
+        if (finalSize != request.expectedSize) {
+            context.outputFile.delete()
+            return TransferFinalizeResponse(
+                success = false,
+                transferId = request.transferId,
+                finalSize = finalSize,
+                error = "Size mismatch: expected ${request.expectedSize}, got $finalSize"
+            )
+        }
+
+        _incomingFiles.emit(
+            FileToTransfer(
+                uri = context.outputFile.absolutePath,
+                name = context.outputFile.name,
+                size = finalSize,
+                mimeType = context.mimeType
+            )
+        )
+
+        return TransferFinalizeResponse(
+            success = true,
+            transferId = request.transferId,
+            finalSize = finalSize,
+            checksum = null,
+            message = "Transfer completed successfully"
+        )
+    }
+
+    private fun cancelChunkedTransfer(transferId: String): Boolean {
+        val context = chunkedTransfers.remove(transferId) ?: return false
+        context.outputFile.delete()
+        return true
     }
 
     private fun uniqueFile(directory: File, fileName: String): File {

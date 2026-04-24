@@ -17,4 +17,18 @@ object NetworkConstants {
     const val DOWNLOAD_ENDPOINT = "/api/download"
     const val DOWNLOAD_META_ENDPOINT = "/api/download/meta"
     const val CHECKSUM_ALGORITHM = "MD5"
+
+    // Chunked transfer endpoints
+    const val UPLOAD_INIT_ENDPOINT = "/upload/init"
+    const val UPLOAD_CHUNK_ENDPOINT = "/upload/chunk"
+    const val UPLOAD_FINALIZE_ENDPOINT = "/upload/finalize"
+    const val UPLOAD_CANCEL_ENDPOINT = "/upload/cancel"
+    const val DOWNLOAD_INIT_ENDPOINT = "/download/init"
+    const val DOWNLOAD_CHUNK_ENDPOINT = "/download/chunk"
+    const val DOWNLOAD_FINALIZE_ENDPOINT = "/download/finalize"
+
+    // Default chunk size: 512KB (balance between overhead and memory)
+    const val DEFAULT_CHUNK_SIZE = 512 * 1024
+    const val MIN_CHUNK_SIZE = 64 * 1024
+    const val MAX_CHUNK_SIZE = 2 * 1024 * 1024
 }

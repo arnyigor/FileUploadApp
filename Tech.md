@@ -412,3 +412,207 @@ UI должен быть привязан к реальному состояни
 Ничего не пропускай.
 Не останавливайся на уровне описания.
 Доведи решение до уровня, с которого можно реально начать разработку.
+
+---
+
+# Chunked Transfer Architecture (v2.0)
+
+## Проблема
+
+При передаче больших файлов (до 2 ГБ) на Android пользователь может:
+- Выйти на главный экран
+- Переключиться на другое приложение
+- Заблокировать устройство
+
+Все эти действия могут привести к:
+1. **Process Death** — система убивает background-процессы при нехватке памяти
+2. **Coroutine Cancellation** — scope приложения отменяется
+3. **Потеря данных** — частично переданный файл теряется
+
+## Решение: Foreground Service + Chunked Protocol
+
+### Архитектурная диаграмма
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                         ANDROID BACKGROUNDSERVICE                           │
+│  ┌─────────────────────────────────────────────────────────────────────┐    │
+│  │                  TransferForegroundService                          │    │
+│  │  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────────┐│   │
+│  │  │  Notification   │  │  StateHolder    │  │ ChunkedTransferMgr  ││   │
+│  │  │  (progress bar)  │  │  (DataStore)    │  │ (resume on restart) ││   │
+│  │  └─────────────────┘  └─────────────────┘  └─────────────────────┘│   │
+│  │           │                   │                    │              │   │
+│  │           └───────────────────┴────────────────────┘              │   │
+│  │                              │                                       │   │
+│  │              ┌──────────────┴──────────────┐                       │   │
+│  │              ▼                              ▼                        │   │
+│  │     ┌───────────────┐              ┌───────────────┐               │   │
+│  │     │ Server Side   │              │ Client Side   │               │   │
+│  │     │ (chunked recv)│              │ (chunked send)│               │   │
+│  │     └───────────────┘              └───────────────┘               │   │
+│  └─────────────────────────────────────────────────────────────────────┘    │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+### Компоненты решения
+
+#### 1. TransferForegroundService
+- **Цель**: Keep process alive при background
+- **Механизм**: `START_STICKY` + Foreground notification
+- **WakeLock**: PARTIAL_WAKE_LOCK для CPU при screen off
+- **Actions**: Pause/Resume/Cancel через notification buttons
+
+```kotlin
+// Service lifecycle
+onCreate() → acquireWakeLock()
+onStartCommand(ACTION_START) → startForeground(NOTIFICATION_ID, notification)
+onStartCommand(ACTION_PAUSE) → update state, show paused notification
+onStartCommand(ACTION_RESUME) → continue transfer
+onStartCommand(ACTION_CANCEL) → cleanup, remove notification
+onDestroy() → releaseWakeLock()
+```
+
+#### 2. Chunked Transfer Protocol
+
+**HTTP Endpoints:**
+
+```
+POST /upload/init
+Request:
+{
+  "transferId": "uuid",
+  "fileName": "video.mp4",
+  "fileSize": 500_000_000,
+  "mimeType": "video/mp4",
+  "chunkSize": 524288
+}
+Response:
+{
+  "success": true,
+  "transferId": "uuid",
+  "resumeFromChunk": 42  // null если новый transfer
+}
+
+POST /upload/chunk/{transferId}
+Headers: X-Chunk-Index: 0, X-Total-Chunks: 955
+Body: [512KB binary data]
+Response:
+{
+  "success": true,
+  "chunkIndex": 0,
+  "bytesReceived": 524288
+}
+
+POST /upload/finalize/{transferId}
+Request:
+{
+  "transferId": "uuid",
+  "totalChunks": 955,
+  "expectedSize": 500_000_000,
+  "checksum": "abc123..."
+}
+Response:
+{
+  "success": true,
+  "finalSize": 500_000_000,
+  "checksum": "def456..."
+}
+```
+
+#### 3. TransferStateRepository (DataStore Persistence)
+
+**Состояние сохраняемое при каждом chunk:**
+```kotlin
+data class ChunkedTransferState(
+    val transferId: String,
+    val fileName: String,
+    val fileUri: String,
+    val totalSize: Long,
+    val transferredBytes: Long,
+    val currentChunkIndex: Int,
+    val status: ChunkedTransferStatus,
+    val lastUpdateAt: Long
+)
+```
+
+**Flow:**
+1. Transfer starts → save state (PENDING)
+2. Each chunk completed → update state (IN_PROGRESS)
+3. Transfer interrupted → state persists (PAUSED)
+4. App restart → load pending transfers → resume
+5. Transfer complete → cleanup state (COMPLETED)
+
+#### 4. ChunkedTransferManager
+
+**Responsibilities:**
+- Orchestrate chunked upload/download
+- Handle pause/resume/cancel
+- Update ForegroundService notifications
+- Coordinate with TransferStateRepository
+
+### Файлы для Chunked Transfer
+
+```
+composeApp/src/androidMain/kotlin/com/arny/filetransfer/
+├── service/
+│   ├── TransferForegroundService.kt      # Foreground service
+│   └── TransferServiceConnection.kt      # Service binding helper
+├── transfer/
+│   ├── ChunkedTransferManager.kt         # Orchestration
+│   └── TransferStateRepository.kt         # DataStore persistence
+└── data/network/server/
+    └── AndroidTransferServer.kt          # Chunked endpoints (modified)
+
+composeApp/src/commonMain/kotlin/com/arny/filetransfer/
+├── core/model/
+│   └── ChunkedTransferModels.kt          # Protocol models
+└── platform/
+    └── FileContentReader.kt              # readChunk() interface
+```
+
+### Resume Flow (после app restart)
+
+```
+1. App starts
+2. Koin initializes ChunkedTransferManager
+3. TransferStateRepository.getPendingTransfers() → [transfer1, transfer2]
+4. For each resumable transfer:
+   a. TransferForegroundService.startService()
+   b. ChunkedTransferManager.resumeTransfer(transferId)
+   c. Server returns resumeFromChunk (if supports)
+   d. Continue from last successful chunk
+```
+
+### Trade-offs
+
+| Aspect | Decision | Rationale |
+|--------|----------|-----------|
+| Chunk size | 512KB default | Balance between overhead (more requests) and memory usage |
+| Resume granularity | Per-chunk | If chunk fails, only re-send that chunk |
+| State storage | DataStore | Lightweight, survives process death |
+| MD5 calculation | Files < 100MB only | Avoid memory issues with huge files |
+
+### Android-specific considerations
+
+1. **Battery optimization**: Foreground service uses WAKE_LOCK
+2. **Notification actions**: Pause/Resume/Cancel buttons
+3. **Lifecycle**: Service survives configuration changes
+4. **Process death**: DataStore survives, app can resume
+5. **WorkManager alternative**: Not used because we need immediate progress updates
+
+### Desktop compatibility
+
+Desktop (JVM) не нуждается в Foreground Service:
+- Процесс не убивается системой
+- Coroutines работают в обычном scope
+- TransferStateRepository может использовать simpler in-memory storage
+
+Однако chunked protocol работает одинаково на обеих платформах.
+
+---
+
+## Version History
+
+- **v1.0**: Initial MVP с целым файлом в одном запросе
+- **v2.0**: Chunked transfer + Foreground Service + State persistence

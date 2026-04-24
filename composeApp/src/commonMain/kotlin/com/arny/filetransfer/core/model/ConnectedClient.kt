@@ -8,6 +8,7 @@ data class ConnectedClient(
     val port: Int? = null,
     val activeRequests: Int = 0,
     val lastSeenMillis: Long,
+    val connectedAtMillis: Long = lastSeenMillis,
     val status: ClientConnectionStatus = ClientConnectionStatus.CONNECTED
 ) {
     val address: String
@@ -21,6 +22,9 @@ data class ConnectedClient(
 
     val lastSeenFormatted: String
         get() = Instant.fromEpochMilliseconds(lastSeenMillis).toString()
+
+    val connectedAtFormatted: String
+        get() = Instant.fromEpochMilliseconds(connectedAtMillis).toString()
 }
 
 enum class ClientConnectionStatus {

@@ -32,26 +32,26 @@ class MainViewModel(
     private val historyFileChecker: HistoryFileChecker,
     private val historyFileDeleter: HistoryFileDeleter,
 ) : ViewModel(), KoinComponent {
-    
+
     private val historyRepository: HistoryRepository by inject()
     private val serverRepository: ServerRepository by inject()
-    
+
     private val _state = MutableStateFlow(MainState())
     val state: StateFlow<MainState> = _state.asStateFlow()
-    
+
     private val _effect = MutableSharedFlow<MainEffect>()
     val effect: SharedFlow<MainEffect> = _effect.asSharedFlow()
-    
+
     private val activeJobs = mutableMapOf<String, Job>()
     private var heartbeatJob: Job? = null
-    
+
     init {
         loadSettings()
         refreshLocalIpAddress()
         observeHistory()
         observeServer()
     }
-    
+
     private fun loadSettings() {
         viewModelScope.launch {
             getSettingsUseCase().collect { settings ->
@@ -66,7 +66,7 @@ class MainViewModel(
             }
         }
     }
-    
+
     private fun observeHistory() {
         viewModelScope.launch {
             historyRepository.getHistory().collect { history ->
@@ -75,7 +75,7 @@ class MainViewModel(
             }
         }
     }
-    
+
     private fun observeServer() {
         viewModelScope.launch {
             serverRepository.isRunning.collect { isRunning ->
@@ -88,20 +88,26 @@ class MainViewModel(
                 _state.update { it.copy(connectedClients = clients) }
             }
         }
-        
+
         viewModelScope.launch {
             serverRepository.incomingFiles.collect { file ->
                 handleIncomingFile(file)
             }
         }
-        
+
+        viewModelScope.launch {
+            serverRepository.incomingProgress.collect { progress ->
+                handleIncomingProgress(progress)
+            }
+        }
+
         viewModelScope.launch {
             serverRepository.errors.collect { error ->
                 _state.update { it.copy(error = error) }
             }
         }
     }
-    
+
     fun processIntent(intent: MainIntent) {
         when (intent) {
             is MainIntent.SetRole -> setRole(intent.role)
@@ -127,7 +133,7 @@ class MainViewModel(
             is MainIntent.DismissError -> dismissError()
         }
     }
-    
+
     private fun setRole(role: UserRole) {
         viewModelScope.launch {
             saveRoleUseCase(role)
@@ -137,11 +143,11 @@ class MainViewModel(
             _state.update { it.copy(role = role) }
         }
     }
-    
+
     private fun setAddressInput(address: String) {
         _state.update { it.copy(addressInput = address) }
     }
-    
+
     private fun saveAddress() {
         val address = _state.value.addressInput
         val parsed = NetworkAddress.parse(address)
@@ -155,44 +161,56 @@ class MainViewModel(
             _state.update { it.copy(error = "Неверный формат адреса") }
         }
     }
-    
+
     private fun setServerPort(port: Int) {
         _state.update { it.copy(serverPort = port) }
     }
-    
+
     private fun startServer() {
         viewModelScope.launch {
             refreshLocalIpAddress()
             _state.update { it.copy(isLoading = true, error = null) }
             val result = startServerUseCase(_state.value.serverPort)
             _state.update { it.copy(isLoading = false) }
-            
+
             result.onError { message, _ ->
                 _state.update { it.copy(error = message) }
             }
         }
     }
-    
+
     private fun stopServer() {
         viewModelScope.launch {
+            // Отменить все входящие передачи
+            _state.value.activeTransfers
+                .filter { it.direction == TransferDirection.INCOMING && it.isActive }
+                .forEach { transfer ->
+                    updateTransfer(transfer.id) {
+                        it.copy(
+                            status = TransferStatus.CANCELLED,
+                            endTime = System.currentTimeMillis()
+                        )
+                    }
+                }
+
             stopServerUseCase()
         }
     }
-    
+
     private fun connect() {
         val address = NetworkAddress.parse(_state.value.addressInput)
         if (address == null) {
             _state.update { it.copy(error = "Неверный адрес") }
             return
         }
-        
+
         viewModelScope.launch {
             _state.update { it.copy(connectionStatus = ConnectionStatus.CONNECTING, isLoading = true, error = null) }
-            
+
             val result = checkConnectionUseCase(address)
-            
+
             _state.update { it.copy(isLoading = false) }
-            
+
             result.onSuccess { success ->
                 if (success) {
                     _state.update { it.copy(connectionStatus = ConnectionStatus.CONNECTED) }
@@ -206,7 +224,7 @@ class MainViewModel(
             }
         }
     }
-    
+
     private fun disconnect() {
         val address = NetworkAddress.parse(_state.value.addressInput)
         heartbeatJob?.cancel()
@@ -220,7 +238,7 @@ class MainViewModel(
             }
         }
     }
-    
+
     private fun checkConnection() {
         connect()
     }
@@ -237,6 +255,7 @@ class MainViewModel(
                 val result = checkConnectionUseCase(address)
                 val isServerAlive = result.getOrNull() == true
                 if (!isServerAlive) {
+                    // Обновляем state только при потере соединения
                     _state.update {
                         it.copy(
                             connectionStatus = ConnectionStatus.ERROR,
@@ -246,10 +265,11 @@ class MainViewModel(
                     cancelAllTransfers()
                     break
                 }
+                // Если сервер жив — НЕ обновляем state, чтобы избежать дёргания UI
             }
         }
     }
-    
+
     private fun addFiles(files: List<FileToTransfer>) {
         _state.update { state ->
             val currentFiles = state.selectedFiles.toMutableList()
@@ -257,32 +277,32 @@ class MainViewModel(
             state.copy(selectedFiles = currentFiles)
         }
     }
-    
+
     private fun removeFile(file: FileToTransfer) {
         _state.update { state ->
             val updated = state.selectedFiles.filter { it.uri != file.uri }
             state.copy(selectedFiles = updated)
         }
     }
-    
+
     private fun clearFiles() {
         _state.update { it.copy(selectedFiles = emptyList()) }
     }
-    
+
     private fun sendFiles() {
         val address = NetworkAddress.parse(_state.value.addressInput)
         if (address == null || _state.value.selectedFiles.isEmpty()) return
-        
+
         viewModelScope.launch {
             for (file in _state.value.selectedFiles) {
                 sendFile(address, file)
             }
         }
     }
-    
+
     private fun sendFile(address: NetworkAddress, file: FileToTransfer) {
         val transferId = createTransferId()
-        
+
         val transfer = Transfer(
             id = transferId,
             fileInfo = FileInfo(
@@ -295,17 +315,29 @@ class MainViewModel(
             startTime = System.currentTimeMillis(),
             localUri = file.uri
         )
-        
+
         _state.update { state ->
             state.copy(activeTransfers = state.activeTransfers + transfer)
         }
-        
+
         val job = viewModelScope.launch {
             try {
                 sendFileUseCase(address, file).collect { result ->
                     when (result) {
                         is Result.Loading -> {
                             updateTransfer(transferId) { it.copy(status = TransferStatus.SENDING) }
+                        }
+                        is Result.Progress -> {
+                            val now = System.currentTimeMillis()
+                            updateTransfer(transferId) {
+                                it.copy(
+                                    status = TransferStatus.SENDING,
+                                    progress = result.progress,
+                                    bytesTransferred = result.bytesTransferred,
+                                    speedBytesPerSecond = calculateTransferSpeed(it, result.bytesTransferred, now),
+                                    lastProgressUpdateTime = now
+                                )
+                            }
                         }
                         is Result.Success -> {
                             val completed = updateTransfer(transferId) {
@@ -327,56 +359,131 @@ class MainViewModel(
                     }
                 }
             } catch (e: CancellationException) {
-                transferFailed(transferId, TransferError.TransferCancelled(file.name))
+                // Передача отменена пользователем или при потере соединения
+                updateTransfer(transferId) {
+                    it.copy(
+                        status = TransferStatus.CANCELLED,
+                        endTime = System.currentTimeMillis()
+                    )
+                }
             } catch (e: Exception) {
                 transferFailed(transferId, TransferError.Unknown(e.message ?: "Неизвестная ошибка", e))
+            } finally {
+                activeJobs.remove(transferId)
             }
         }
-        
+
         activeJobs[transferId] = job
     }
-    
+
     private fun handleIncomingFile(file: FileToTransfer) {
-        val transferId = createTransferId()
-        
-        val transfer = Transfer(
-            id = transferId,
-            fileInfo = FileInfo(
-                name = file.name,
-                size = file.size,
-                mimeType = file.mimeType
-            ),
-            direction = TransferDirection.INCOMING,
-            status = TransferStatus.RECEIVING,
-            startTime = System.currentTimeMillis(),
-            localUri = file.uri
-        )
-        
-        _state.update { state ->
-            state.copy(activeTransfers = state.activeTransfers + transfer)
+        // Найти существующий transfer по имени файла
+        val existingTransfer = _state.value.activeTransfers.find {
+            it.direction == TransferDirection.INCOMING && it.fileInfo.name == file.name
         }
-        
-        // Автоматически отмечаем как завершённое (сервер уже сохранил файл)
-        viewModelScope.launch {
-            val completed = updateTransfer(transferId) {
-                it.copy(
-                    status = TransferStatus.COMPLETED,
-                    progress = 1f,
-                    bytesTransferred = file.size,
-                    endTime = System.currentTimeMillis()
-                )
+
+        if (existingTransfer != null) {
+            // Обновить существующий transfer как завершённый
+            viewModelScope.launch {
+                val completed = updateTransfer(existingTransfer.id) {
+                    it.copy(
+                        status = TransferStatus.COMPLETED,
+                        progress = 1f,
+                        bytesTransferred = file.size,
+                        endTime = System.currentTimeMillis(),
+                        localUri = file.uri
+                    )
+                }
+                if (completed != null) {
+                    addToHistory(completed)
+                }
+                _effect.emit(MainEffect.FileReceived(file))
             }
-            if (completed != null) {
-                addToHistory(completed)
+        } else {
+            // Создать новый transfer (если прогресс не отслеживался)
+            val transferId = createTransferId()
+
+            val transfer = Transfer(
+                id = transferId,
+                fileInfo = FileInfo(
+                    name = file.name,
+                    size = file.size,
+                    mimeType = file.mimeType
+                ),
+                direction = TransferDirection.INCOMING,
+                status = TransferStatus.COMPLETED,
+                progress = 1f,
+                bytesTransferred = file.size,
+                startTime = System.currentTimeMillis(),
+                endTime = System.currentTimeMillis(),
+                localUri = file.uri
+            )
+
+            _state.update { state ->
+                state.copy(activeTransfers = state.activeTransfers + transfer)
             }
-            _effect.emit(MainEffect.FileReceived(file))
+
+            viewModelScope.launch {
+                addToHistory(transfer)
+                _effect.emit(MainEffect.FileReceived(file))
+            }
         }
     }
-    
+
+    private fun handleIncomingProgress(progress: com.arny.filetransfer.domain.repository.TransferProgress) {
+        // Найти или создать transfer для входящего файла
+        val existingTransfer = _state.value.activeTransfers.find {
+            it.direction == TransferDirection.INCOMING && it.fileInfo.name == progress.fileName
+        }
+
+        if (existingTransfer != null) {
+            val now = System.currentTimeMillis()
+            updateTransfer(existingTransfer.id) {
+                it.copy(
+                    status = TransferStatus.RECEIVING,
+                    progress = progress.progress,
+                    bytesTransferred = progress.bytesTransferred,
+                    speedBytesPerSecond = calculateTransferSpeed(it, progress.bytesTransferred, now),
+                    lastProgressUpdateTime = now
+                )
+            }
+        } else {
+            // Создать новый transfer для отображения прогресса
+            val transferId = progress.transferId
+            val now = System.currentTimeMillis()
+            val transfer = Transfer(
+                id = transferId,
+                fileInfo = FileInfo(
+                    name = progress.fileName,
+                    size = progress.totalBytes,
+                    mimeType = "application/octet-stream"
+                ),
+                direction = TransferDirection.INCOMING,
+                status = TransferStatus.RECEIVING,
+                progress = progress.progress,
+                bytesTransferred = progress.bytesTransferred,
+                startTime = now,
+                lastProgressUpdateTime = now
+            )
+
+            _state.update { state ->
+                state.copy(activeTransfers = state.activeTransfers + transfer)
+            }
+        }
+    }
+
     private fun cancelTransfer(transferId: String) {
+        val transfer = _state.value.activeTransfers.firstOrNull { it.id == transferId }
+
         activeJobs[transferId]?.cancel()
         activeJobs.remove(transferId)
-        
+
+        if (transfer?.direction == TransferDirection.INCOMING) {
+            viewModelScope.launch {
+                serverRepository.rejectFile(transferId)
+            }
+        }
+
         updateTransfer(transferId) {
             it.copy(
                 status = TransferStatus.CANCELLED,
@@ -384,11 +491,11 @@ class MainViewModel(
             )
         }
     }
-    
+
     private fun cancelAllTransfers() {
         activeJobs.values.forEach { it.cancel() }
         activeJobs.clear()
-        
+
         _state.update { state ->
             state.copy(
                 activeTransfers = state.activeTransfers.map { transfer ->
@@ -402,18 +509,18 @@ class MainViewModel(
             )
         }
     }
-    
+
     private fun updateTransferProgress(transfer: Transfer) {
         updateTransfer(transfer.id) { transfer }
     }
-    
+
     private fun transferCompleted(transfer: Transfer) {
         viewModelScope.launch {
             addToHistory(transfer)
             _effect.emit(MainEffect.TransferComplete(transfer.fileInfo.name))
         }
     }
-    
+
     private fun transferFailed(transferId: String, error: TransferError) {
         updateTransfer(transferId) {
             it.copy(
@@ -426,11 +533,11 @@ class MainViewModel(
             _effect.emit(MainEffect.TransferError(error.message))
         }
     }
-    
+
     private suspend fun addToHistory(transfer: Transfer) {
         historyRepository.addEntry(TransferHistoryItem.from(transfer))
     }
-    
+
     private fun clearHistory() {
         viewModelScope.launch {
             historyRepository.clearHistory()
@@ -452,7 +559,7 @@ class MainViewModel(
             }
         }
     }
-    
+
     private fun dismissError() {
         _state.update { it.copy(error = null) }
     }
@@ -467,7 +574,23 @@ class MainViewModel(
         }
         _state.update { it.copy(historyFileAvailability = availability) }
     }
-    
+
+    private fun calculateTransferSpeed(
+        transfer: Transfer,
+        newBytesTransferred: Long,
+        now: Long
+    ): Long? {
+        val previousTime = transfer.lastProgressUpdateTime ?: transfer.startTime ?: return null
+        val elapsedMillis = now - previousTime
+        val transferredDelta = newBytesTransferred - transfer.bytesTransferred
+
+        return if (elapsedMillis > 0 && transferredDelta >= 0) {
+            (transferredDelta * 1000L) / elapsedMillis
+        } else {
+            transfer.speedBytesPerSecond
+        }
+    }
+
     private inline fun updateTransfer(transferId: String, update: (Transfer) -> Transfer): Transfer? {
         var updatedTransfer: Transfer? = null
         _state.update { state ->
@@ -481,7 +604,7 @@ class MainViewModel(
         }
         return updatedTransfer
     }
-    
+
     override fun onCleared() {
         super.onCleared()
         heartbeatJob?.cancel()

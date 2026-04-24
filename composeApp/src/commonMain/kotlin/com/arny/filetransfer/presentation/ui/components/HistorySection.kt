@@ -22,6 +22,7 @@ fun HistorySection(
     onRefresh: () -> Unit,
     onClearHistory: () -> Unit,
     onOpenItem: (TransferHistoryItem) -> Unit,
+    onShareItem: ((TransferHistoryItem) -> Unit)? = null,
     onDeleteItem: (TransferHistoryItem, Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -101,7 +102,7 @@ fun HistorySection(
                         style = MaterialTheme.typography.titleMedium
                     )
                 }
-                
+
                 if (history.isNotEmpty()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         IconButton(onClick = onRefresh) {
@@ -116,9 +117,9 @@ fun HistorySection(
                     }
                 }
             }
-            
+
             Spacer(modifier = Modifier.height(12.dp))
-            
+
             if (history.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -144,6 +145,9 @@ fun HistorySection(
                             item = item,
                             availability = fileAvailability[item.id] ?: FileAvailability.UNKNOWN,
                             onOpen = { onOpenItem(item) },
+                            onShare = onShareItem?.let { share ->
+                                { share(item) }
+                            },
                             onDelete = {
                                 itemToDelete = item
                                 deletePhysicalFile = false
@@ -161,6 +165,7 @@ private fun HistoryItem(
     item: TransferHistoryItem,
     availability: FileAvailability,
     onOpen: () -> Unit,
+    onShare: (() -> Unit)?,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -185,7 +190,7 @@ private fun HistoryItem(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
-                    imageVector = if (item.direction == com.arny.filetransfer.core.model.TransferDirection.OUTGOING) 
+                    imageVector = if (item.direction == com.arny.filetransfer.core.model.TransferDirection.OUTGOING)
                         Icons.Default.Upload else Icons.Default.Download,
                     contentDescription = null,
                     modifier = Modifier.size(20.dp),
@@ -214,12 +219,20 @@ private fun HistoryItem(
                     }
                 }
             }
-            
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 if (canShowOpenAction) {
+                    if (onShare != null) {
+                        IconButton(onClick = onShare) {
+                            Icon(
+                                imageVector = Icons.Default.Share,
+                                contentDescription = "Поделиться"
+                            )
+                        }
+                    }
                     IconButton(onClick = onOpen) {
                         Icon(
                             imageVector = Icons.Default.OpenInNew,
@@ -283,7 +296,7 @@ private fun HistoryStatusChip(
         TransferStatus.CANCELLED -> MaterialTheme.colorScheme.onSurfaceVariant to "○"
         else -> MaterialTheme.colorScheme.onSurfaceVariant to "?"
     }
-    
+
     Surface(
         modifier = modifier,
         color = color.copy(alpha = 0.2f),

@@ -128,16 +128,14 @@ dependencies {
 compose.desktop {
     application {
         mainClass = "com.arny.filetransfer.MainKt"
-
+        
         nativeDistributions {
             targetFormats(
                 TargetFormat.Exe,
-                TargetFormat.Msi,
-                TargetFormat.Dmg,
-                TargetFormat.Deb
+                TargetFormat.Msi
             )
             includeAllModules = true
-
+            
             packageName = "FileTransfer"
             packageVersion = "1.0.0"
         }
